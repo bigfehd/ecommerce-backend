@@ -1,6 +1,8 @@
 // src/controllers/order.controller.js
 const prisma = require('../db/prismaClient');
 const { generateInvoicePdf } = require('../utils/pdfGenerator');
+const path = require('path');
+const fs = require('fs');
 
 /**
  * Checkout: create an order from the authenticated user's cart.
@@ -148,8 +150,64 @@ async function listAllOrders(req, res, next) {
   }
 }
 
+async function getInvoice(req, res, next) {
+  try {
+    const orderId = req.params.id;
+    const userId = req.user.id;
+
+    // Fetch the order and make sure it belongs to this user (unless admin)
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { invoice: true },
+    });
+
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+
+    // If the user is not admin, check ownership
+    if (req.user.role !== 'ADMIN' && order.userId !== userId) {
+      return res.status(403).json({ success: false, message: 'Forbidden' });
+    }
+
+    if (!order.invoice) {
+      return res.status(404).json({ success: false, message: 'Invoice not found' });
+    }
+
+    // Construct the path to the PDF file
+    const pdfPath = path.join(__dirname, '../invoices', path.basename(order.invoice.pdfUrl));
+
+    if (!fs.existsSync(pdfPath)) {
+      return res.status(404).json({ success: false, message: 'Invoice file missing' });
+    }
+
+    // Set headers and send the PDF
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename=invoice-${orderId}.pdf`);
+    fs.createReadStream(pdfPath).pipe(res);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function downloadInvoice(req, res, next) {
+  try {
+    const { id } = req.params; // order ID
+    const invoice = await prisma.invoice.findUnique({ where: { orderId: id } });
+    if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
+
+    // normalize path for filesystem
+    const filePath = path.join(__dirname, '..', invoice.pdfUrl.replace(/\\/g, '/'));
+
+    return res.download(filePath);
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   checkout,
   listUserOrders,
   listAllOrders,
+  getInvoice,
 };
